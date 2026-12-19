@@ -1189,8 +1189,10 @@ function onLongPress(el){
 const BACKUP_KINDS = {
   photos:  { label:'포스터 이미지', file:'포스터이미지' },
   store:   { label:'회사·테마',     file:'회사테마' },
-  reviews: { label:'후기',          file:'후기' }
+  reviews: { label:'후기',          file:'후기' },
+  info:    { label:'난이도·장르·시간·가격', file:'정보' }
 };
+const INFO_FIELDS = ['level', 'genre', 'runtime', 'price'];
 const isMetaKey = k => k.indexOf('bg/') === 0;   // 배경 사진의 위치·색 정보는 사진 파일에 함께 담습니다
 
 function collectPhotos(){
@@ -1199,12 +1201,14 @@ function collectPhotos(){
   Object.keys(records).forEach(function(k){ if (records[k] && records[k].poster && !photos[k]) photos[k] = records[k].poster; });
   return photos;
 }
-function cleanRecords(pick){
+function cleanRecords(pick, mode){            // mode: 'info' = 정보 칸만, 'noinfo' = 정보 칸 빼고
   const out = {};
   Object.keys(records).forEach(function(k){
     if (!pick(k)) return;
-    const r = Object.assign({}, records[k]);
+    let r = Object.assign({}, records[k]);
     delete r.poster;
+    if (mode === 'info') { const o = {}; INFO_FIELDS.forEach(f => { if (r[f]) o[f] = r[f]; }); r = o; if (!Object.keys(r).length) return; }
+    else if (mode === 'noinfo') INFO_FIELDS.forEach(f => { delete r[f]; });
     out[k] = r;
   });
   return out;
@@ -1213,19 +1217,22 @@ function buildBackupKind(kind){
   const o = { app:'escape-room-log', version:3, kind:kind, exportedAt:new Date().toISOString() };
   if (kind === 'photos') { o.photos = collectPhotos(); o.bgMeta = cleanRecords(isMetaKey); }
   else if (kind === 'store') o.store = store;
-  else o.records = cleanRecords(k => !isMetaKey(k));
+  else if (kind === 'info') o.records = cleanRecords(k => !isMetaKey(k), 'info');
+  else o.records = cleanRecords(k => !isMetaKey(k), 'noinfo');
   return o;
 }
 function backupCounts(){
   const reviews = Object.keys(records).filter(function(k){
     const r = records[k];
-    return !isMetaKey(k) && r && Object.keys(r).some(f => f !== 'poster' && r[f]);
+    return !isMetaKey(k) && r && Object.keys(r).some(f => f !== 'poster' && INFO_FIELDS.indexOf(f) < 0 && r[f]);
   }).length;
+  const info = Object.keys(records).filter(k => !isMetaKey(k) && records[k] && INFO_FIELDS.some(f => records[k][f])).length;
   return {
     photos:Object.keys(collectPhotos()).length,
     brands:store.brands.length,
     themes:store.brands.reduce((n, b) => n + b.themes.length, 0),
-    reviews:reviews
+    reviews:reviews,
+    info:info
   };
 }
 
@@ -1265,14 +1272,15 @@ function openExport(){
     row('photos', c.photos + '장') +
     row('store', '회사 ' + c.brands + ' · 테마 ' + c.themes) +
     row('reviews', c.reviews + '개') +
-    '<button class="press" data-kind="all" style="background:var(--green);color:#fff">3개 한꺼번에 저장</button>' +
+    row('info', c.info + '개') +
+    '<button class="press" data-kind="all" style="background:var(--green);color:#fff">4개 한꺼번에 저장</button>' +
     '<button class="press" data-kind="close">닫기</button></div>');
   el.addEventListener('click', function(e){
     const b = e.target.closest('button');
     if (!b || lpFired) return;
     const kind = b.dataset.kind;
     if (kind === 'close') return el.remove();
-    saveBackupKinds(kind === 'all' ? ['photos', 'store', 'reviews'] : [kind]);
+    saveBackupKinds(kind === 'all' ? ['photos', 'store', 'reviews', 'info'] : [kind]);
     const old = b.innerHTML;
     b.textContent = '저장 창을 확인하세요';
     setTimeout(function(){ if (b.isConnected) b.innerHTML = old; }, 2500);
@@ -1292,6 +1300,7 @@ function parseBackupFile(text){
   if (o.kind === 'photos' && o.photos && typeof o.photos === 'object') { out.photos = o.photos; out.bgMeta = o.bgMeta || {}; }
   else if (o.kind === 'store' && validStore(o.store)) out.store = o.store;
   else if (o.kind === 'reviews' && o.records && typeof o.records === 'object') out.records = o.records;
+  else if (o.kind === 'info' && o.records && typeof o.records === 'object') out.info = o.records;
   else if (!o.kind && validStore(o.store) && o.records && typeof o.records === 'object') {
     out.store = o.store; out.photos = {}; out.bgMeta = {}; out.records = {};
     Object.keys(o.records).forEach(function(k){
@@ -1338,6 +1347,7 @@ function applyImport(list){
   list.forEach(function(p){
     if (p.store) mergeStore(p.store);
     if (p.records) mergeRecords(p.records);
+    if (p.info) mergeRecords(p.info);
     if (p.bgMeta) mergeRecords(p.bgMeta);
     if (p.photos) photos = Object.assign(photos, p.photos);
   });
@@ -1350,16 +1360,18 @@ function applyImport(list){
   });
 }
 function confirmImport(list, skipped){
-  let ph = 0, br = 0, th = 0, rv = 0;
+  let ph = 0, br = 0, th = 0, rv = 0, inf = 0;
   list.forEach(function(p){
     if (p.photos) ph += Object.keys(p.photos).length;
     if (p.store) { br += p.store.brands.length; th += p.store.brands.reduce((n, b) => n + b.themes.length, 0); }
     if (p.records) rv += Object.keys(p.records).length;
+    if (p.info) inf += Object.keys(p.info).length;
   });
   const parts = [];
   if (ph) parts.push('포스터 이미지 ' + ph + '장');
   if (br) parts.push('회사 ' + br + '개 · 테마 ' + th + '개');
   if (rv) parts.push('후기 ' + rv + '개');
+  if (inf) parts.push('난이도·장르·시간·가격 ' + inf + '개');
   openMenu('이 내용을 불러올까요?', [
     { label:'불러오기', fn:function(){ applyImport(list); } },
     { label:'취소' }
